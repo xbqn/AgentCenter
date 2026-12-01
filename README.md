@@ -57,7 +57,7 @@
 | DeepSeek Harness | 多帧追加 zstd 压缩的 JSONL | ✅ |
 | WorkBuddy | JSONL | ✅ |
 | Qoder | JSONL（按项目 slug 目录分片，格式与 Claude Code 同源） | ✅ |
-| CodeBuddy | VS Code 同构的 `state.vscdb`（SQLite） | ✅ |
+| CodeBuddy | 新版 `~/.codebuddy/projects/` 事件流 JSONL；旧版 `state.vscdb`（SQLite，仅元信息）两代都读 | ✅ |
 | Claude Code / Codex CLI / zCode | 纯 JSONL（`claude-jsonl` 家族） | ✅ |
 | AtomCode | `<hash>/<uuid>.jsonl`（user/assistant/tools 混排） | ✅ |
 | OpenCode | SQLite | ✅ |

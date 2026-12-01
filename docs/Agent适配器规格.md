@@ -9,7 +9,7 @@
 
 | # | Agent | id | 存储形态 | 默认路径（本机实测） | 实测状态 |
 |---|---|---|---|---|---|
-| 1 | CodeBuddy（IDE / CLI） | `codebuddy` | JSONL + 目录树 | `~\.codebuddy\`（CLI 侧）、`%APPDATA%\CodeBuddy CN\`（IDE 侧） | ✅ |
+| 1 | CodeBuddy（IDE / CLI） | `codebuddy` | 事件流 JSONL（新版）+ SQLite 元信息（旧版） | `~\.codebuddy\projects\`（新版）、`%APPDATA%\CodeBuddy CN\codebuddy-sessions.vscdb`（旧版） | ✅ |
 | 2 | Trae | `trae` | SQLite/LevelDB（IDE 派生） | `%APPDATA%\Trae\User\globalStorage\`、`~\.trae\` | — |
 | 3 | WorkBuddy | `workbuddy` | JSONL（按项目分目录） | `~\.workbuddy\projects\<slug>\<sessionId>.jsonl` | ✅ |
 | 4 | zcode | `zcode` | JSONL | `~\.zcode\sessions\` | — |
@@ -28,11 +28,12 @@
 
 | 项 | 值 |
 |---|---|
-| 默认路径（CLI） | `~\.codebuddy\` |
-| 默认路径（IDE） | `%APPDATA%\CodeBuddy CN\User\globalStorage\` |
-| 关键子路径 | `~\.codebuddy\projects\`（会话）、`~\.codebuddy\memery\`（记忆）、`~\.codebuddy\logs\` |
-| 实测产物 | `memery\{userId}_memery.md`、`user-memery-state.json`；IDE 侧 `User\globalStorage` 下为 Chromium 存储 |
-| 备注 | 与 WorkBuddy 同源（CodeBuddy 内核），**可复用同一套 JSONL 解析器**，仅路径前缀不同 |
+| 默认路径（新版，2026-11 起） | `~\.codebuddy\projects\<项目slug>\<sessionId>.jsonl` |
+| 默认路径（旧版，仍在读） | `%APPDATA%\CodeBuddy CN\codebuddy-sessions.vscdb`（`ItemTable`，`key like 'session:%'`，仅元信息） |
+| 关键子路径 | `~\.codebuddy\projects\`（会话，含 `subagents\`）、`~\.codebuddy\blobs\`（图片）、`~\.codebuddy\logs\` |
+| 存储形态 | 新版：事件流 JSONL（`message` / `reasoning` / `function_call` / `function_call_result` / `ai-title`）；旧版：SQLite 元信息 |
+| 实测产物 | `~\.codebuddy\codebuddy.db`（会话列表 + 工作区）、`~\.codebuddy\workspace\sessions\<id>\`（备份）、`IDE 侧 user\globalStorage` 为 Chromium 存储 |
+| 备注 | 用户消息里混有 `<system-reminder data-role="user-context/tool-hint/sandbox-context">` 注入块，解析时必须剔除；工具调用不计消息轮次。与 WorkBuddy 同源但事件名不同，**不能直接复用** `claude-jsonl` 解析器 |
 
 ## 2. Trae
 

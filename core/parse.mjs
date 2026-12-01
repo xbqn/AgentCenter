@@ -148,6 +148,82 @@ function extractClaude(rows) {
   return { msgs, cwd, heartbeatMs: 0, sessionId };
 }
 
+/**
+ * CodeBuddy 新版（2026-11 起，~/.codebuddy/projects/<项目>/<会话>.jsonl）注入的上下文块。
+ * IDE 会把「工作区根目录、沙箱说明、工具调用回执」写进用户消息里，
+ * 不剔除的话首条用户消息会变成一段工作区路径，任务标题与状态判定全部失真。
+ */
+const CODEBUDDY_REMINDER = /<system-reminder[^>]*>[\s\S]*?<\/system-reminder>/gi;
+
+/**
+ * CodeBuddy 新版 JSONL 解析。
+ *
+ * 与 Claude Code 同源但事件名不同：这里一行是一个事件，不是一条消息。
+ *   message              — role=user|assistant，content[] 里 input_text / output_text 是正文
+ *   reasoning            — 模型的思考，正文在 rawContent[].text（type=reasoning_text）
+ *   function_call        — 工具调用（name / arguments / callId）
+ *   function_call_result — 工具结果（output.text / status）
+ *   ai-title             — IDE 生成的会话标题
+ *   session-meta / context-usage / file-history-snapshot / acp-terminal-state — 与任务无关
+ *
+ * 工具调用与结果不计作消息轮次（与 claude-jsonl 一致），只计入所属助手消息的
+ * toolCalls / toolError，避免「工具回执」把任务切成多段。
+ */
+function extractCodeBuddy(rows) {
+  const msgs = [];
+  let cwd = '';
+  let sessionId = '';
+  let title = '';
+  let last = null;          // 最近一条 user/assistant 消息，用来挂工具调用
+  for (const j of rows) {
+    if (j.cwd) cwd = j.cwd;
+    if (j.sessionId) sessionId = j.sessionId;
+    const t = j.timestamp ? (typeof j.timestamp === 'number' ? j.timestamp : Date.parse(j.timestamp)) : 0;
+    const type = j.type;
+
+    if (type === 'ai-title') {
+      if (typeof j.aiTitle === 'string' && j.aiTitle.trim()) title = j.aiTitle.trim();
+      continue;
+    }
+    if (type === 'function_call') {
+      if (last) last.toolCalls = (last.toolCalls || 0) + 1;
+      else msgs.push({ role: 'tool', text: '', t, toolCalls: 1, toolError: false });
+      continue;
+    }
+    if (type === 'function_call_result') {
+      const failed = j.status !== undefined && j.status !== 'completed' && j.status !== 'success';
+      if (last) last.toolError = !!(last.toolError || failed);
+      continue;
+    }
+    if (type === 'reasoning') continue;   // 思考不计入正文轮次
+    if (type !== 'message') continue;
+
+    const role = j.role === 'user' ? 'user' : j.role === 'assistant' ? 'assistant' : '';
+    if (!role) continue;
+    const c = j.content;
+    const want = role === 'user' ? 'input_text' : 'output_text';
+    let text = '';
+    if (typeof c === 'string') text = c;
+    else if (Array.isArray(c)) {
+      for (const part of c) {
+        if (!part || typeof part !== 'object') continue;
+        // 用户行里混着工具回执与上下文；助手行则是纯 output_text
+        if (part.type !== want) continue;
+        if (typeof part.text === 'string') text += part.text;
+      }
+    }
+    if (role === 'user') text = text.replace(CODEBUDDY_REMINDER, '');
+    text = text.trim();
+    // 剔除注入后为空的用户行 = 只有工具回执/上下文，不是真实提问
+    if (role === 'user' && !text) continue;
+    if (role === 'user' && AGENT_INJECTED.test(text)) continue;
+    last = { role, text, t, toolCalls: 0, toolError: false };
+    msgs.push(last);
+  }
+  // 只有工具调用、没有正文时也算活动（避免 activeMs 为 0）
+  return { msgs, cwd, heartbeatMs: 0, sessionId, title };
+}
+
 /** DSH 运行时注入给模型的上下文，不是用户真实提问 */
 const DSH_INJECTED = /^(Current runtime context\.|Time sampled while preparing turn|You are an AI agent|Current DSH file policy)/;
 
@@ -352,7 +428,13 @@ function extractTodos(msgs, agentName, sourceFile) {
 
 /** 主入口：解析一个会话，返回任务数组 */
 export async function parseSession(agent, session, opts = {}) {
-  const fam = agent.family;
+  // CodeBuddy 换过一次存储：旧版是 %APPDATA%\CodeBuddy CN\codebuddy-sessions.vscdb，
+  // 新版（2026-11 起）改成 ~/.codebuddy/projects 下的 JSONL。同一个适配器要按文件分派。
+  // 注意 sourceFile 形如 `…codebuddy-sessions.vscdb#session=<id>`，扩展名在 # 之前。
+  const sourceBase = String(session.sourceFile || '').split('#')[0];
+  const fam = agent.family === 'codebuddy-jsonl' && /\.vscdb$/i.test(sourceBase)
+    ? 'vscdb'
+    : agent.family;
   let parsed = { msgs: [], cwd: '', heartbeatMs: 0 };
   let intermediates = [];
   let files = [];
@@ -377,10 +459,14 @@ export async function parseSession(agent, session, opts = {}) {
     if (bad && bad > rows.length * 0.5) {
       return [{ __error: 'DSH 事件行解析失败 ' + bad + '/' + (bad + rows.length) + ' 行', sourceFile: session.sourceFile }];
     }
-  } else if (fam === 'workbuddy' || fam === 'atomcode' || fam === 'claude-jsonl' || fam === 'qoder') {
+  } else if (fam === 'workbuddy' || fam === 'atomcode' || fam === 'claude-jsonl' || fam === 'qoder' || fam === 'codebuddy-jsonl') {
     const { rows, bad } = parseJsonl(session.sourceFile, MAX_LINES);
     if (!rows.length) return [];
-    parsed = fam === 'workbuddy' ? extractWorkbuddy(rows) : fam === 'atomcode' ? extractAtomcode(rows) : extractClaude(rows);
+    parsed = fam === 'workbuddy' ? extractWorkbuddy(rows)
+      : fam === 'atomcode' ? extractAtomcode(rows)
+      : fam === 'codebuddy-jsonl' ? extractCodeBuddy(rows)
+      : extractClaude(rows);
+    if (parsed.title && !session.title) session.title = parsed.title;
     if (opts.heartbeatMs) parsed.heartbeatMs = Math.max(parsed.heartbeatMs || 0, opts.heartbeatMs);
     if (bad && bad > rows.length * 0.5) {
       // 超过一半行无法解析 → 视为解析失败，交给错误队列（FR-SC-06）

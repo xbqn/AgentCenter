@@ -1,72 +1,74 @@
 # codebuddy · CodeBuddy 会话解析规则
 
-> 适配器 id `codebuddy`｜显示名 CodeBuddy｜存储形态 `SQLite`｜解析家族 `vscdb`
-> 依据：`core/adapters.mjs`（路径 / `listSessions` 的 vscdb 分支）、`core/parse.mjs`（families `vscdb` 分支）、`core/conversation.mjs`（`timelineVscdb`）、`docs/Agent适配器规格.md` §1
+> 适配器 id `codebuddy`｜显示名 CodeBuddy｜存储形态 `JSONL`（新版）/ `SQLite`（旧版）｜解析家族 `codebuddy-jsonl`（旧库按文件类型走 `vscdb`）
+> 依据：`core/adapters.mjs`（路径 / `listSessions` 的 `codebuddy-jsonl` 分支）、`core/parse.mjs`（`extractCodeBuddy` / `vscdb` 分支）、`core/conversation.mjs`（`timelineJsonl` 的 codebuddy 分支、`timelineVscdb`）
 
 ## 一句话用途
 
-CodeBuddy（IDE 系）把会话的**元信息**写进 VS Code 同构的 SQLite 库 `codebuddy-sessions.vscdb`（`ItemTable` 表，键形如 `session:<id>`），消息正文保存在 IDE 内部存储里，无法只读解析。因此 AgentCenter 对它只产出“元信息任务”。
+CodeBuddy 换过一次存储格式，适配器**两代都读**：新版把完整会话写成事件流 JSONL（正文、思考、工具调用齐全），旧版只有 SQLite 里的会话元信息。
 
 ## 存储位置
 
-| 平台 | 默认路径 |
-|---|---|
-| Windows | `%APPDATA%\CodeBuddy CN\codebuddy-sessions.vscdb`（首选）、`%APPDATA%\CodeBuddy\codebuddy-sessions.vscdb`（备选） |
-| macOS | `~/Library/Application Support/CodeBuddy CN/codebuddy-sessions.vscdb` |
-| Linux | `~/.config/CodeBuddy CN/codebuddy-sessions.vscdb` |
+| 平台 | 新版（默认，2026-11 起） | 旧版（仍会被扫到） |
+|---|---|---|
+| Windows | `~\.codebuddy\projects\<项目slug>\<sessionId>.jsonl` | `%APPDATA%\CodeBuddy CN\codebuddy-sessions.vscdb`、`%APPDATA%\CodeBuddy\codebuddy-sessions.vscdb` |
+| macOS | `~/.codebuddy/projects/<项目slug>/<sessionId>.jsonl` | `~/Library/Application Support/CodeBuddy CN/codebuddy-sessions.vscdb` |
+| Linux | `~/.codebuddy/projects/<项目slug>/<sessionId>.jsonl` | `~/.config/CodeBuddy CN/codebuddy-sessions.vscdb` |
 
-- `%APPDATA%` 展开为 `C:\Users\<用户>\AppData\Roaming`（缺失时退回 `~\AppData\Roaming`）；`~` 为 `%USERPROFILE%` / `$HOME`。
-- 会话源是**单个库文件**，不是目录：`sessionId` 来自库内每条记录，`sourceFile` 记为 `<库路径>#session=<id>`。
-- 适配器根目录（中间文件基准）：Windows `%APPDATA%\CodeBuddy CN`、macOS `~/Library/Application Support/CodeBuddy CN`、Linux `~/.config/CodeBuddy CN`。
-- 中间文件目录（只统计）：`blob_storage`、`Cache`、`Code Cache`、`GPUCache`、`Backups`。
+- `detect()` 取**第一个存在**的路径：新版目录存在就用它，否则退回旧库文件。
+- 选中新版目录时，`listSessions` 会**额外**把适配器声明里的旧 `.vscdb` 会话补进来——升级 CodeBuddy 不会丢掉历史任务。
+- `sessionId` = 文件名去掉 `.jsonl`；旧库的记作 `<库路径>#session=<id>`（注意扩展名在 `#` 之前，分派时必须先 `split('#')`）。
+- 适配器根目录（中间文件基准）是 `~/.codebuddy`；`intermediates` 仍按旧版 IDE 目录统计 `blob_storage` / `Cache` / `Code Cache` / `GPUCache` / `Backups`。
 
-## 文件格式
+## 文件格式（新版）
 
-- SQLite 数据库（只读打开，`node:sqlite` 的 `DatabaseSync(file, {readOnly:true})`）。
-- 会话粒度：`ItemTable` 中 **一行一个会话**，`key` 以 `session:` 开头，`value` 是 JSON 字符串。
-- 代表记录（`value` 反序列化后的字段，取自 `listSessions` 实际读取的键）：
+JSONL，一行一个**事件**（不是一条消息）。实测事件类型与数量级：
+
+| `type` | 含义 | 解析方式 |
+|---|---|---|
+| `message` | 一条消息，`role` 为 `user`/`assistant` | `content[]` 里取 `input_text`（用户）/ `output_text`（助手） |
+| `reasoning` | 模型思考 | 正文在 `rawContent[]` 中 `type=reasoning_text` 的 `text` |
+| `function_call` | 工具调用 | `name` + `arguments`（JSON 字符串或对象） |
+| `function_call_result` | 工具结果 | `output.type=text` 的 `output.text`；`status !== 'completed'` 视为失败 |
+| `ai-title` | IDE 生成的会话标题 | `aiTitle` |
+| `session-meta` / `context-usage` / `file-history-snapshot` / `acp-terminal-state` | 运行时元信息 | 忽略 |
+
+代表行（截断）：
 
 ```json
-{"conversationId":"<会话id>","title":"修复登录超时","cwd":"D:\\work\\demo","status":"completed","createdAt":"2026-10-21T10:50:09.000Z","updatedAt":"2026-10-21T11:20:00.000Z"}
+{"type":"message","role":"user","timestamp":1730000000000,"sessionId":"<session-uuid>","cwd":"D:\\work\\demo",
+ "content":[{"type":"input_text","text":"<system-reminder data-role=\"user-context\">…</system-reminder>"},
+            {"type":"input_text","text":"把这个页面的报错信息加一个复制按钮"}]}
+{"type":"message","role":"assistant","timestamp":1730000000001,"content":[{"type":"output_text","text":"我先确认路由文件里…"}]}
 ```
-
-- 读取的字段只有 `conversationId`、`title`、`cwd`、`status`、`createdAt`、`updatedAt`；其余字段未使用，完整 schema **待核实**。
 
 ## 如何还原成对话
 
-1. 只读打开库：`select key, value from ItemTable where key like 'session:%'`；打不开（锁 / 非 SQLite / WAL 不可读）时退化为一条 `unavailable` 记录，`sessionId: 'vscdb'`。
-2. 逐行 `JSON.parse(value)`；坏 JSON 直接跳过该行，不报错。
-3. `sessionId` 优先 `value.conversationId`，缺失时取 `key` 去掉 `session:` 前缀。
-4. 时间：`createdAt` / `updatedAt` 先 `Date.parse`，失败再按 `Number(...)` 当 epoch 毫秒；缺失记 0。
-5. **正文无法还原**：`timelineVscdb` 只按 `session:<id>` 回读同一条元信息，返回 `events: []`、`unavailable: true`，并附注“该 Agent（IDE 系）只把会话元信息写进 SQLite，消息正文保存在 IDE 内部存储中，无法只读解析”。
-6. 因而不存在 user/assistant/thinking/tool 映射，也没有工具名可提取；需要对话原文时到 IDE 自身的 UI 里看，或改用该 Agent 的 CLI 侧 JSONL（见“坑”）。
+1. `parseJsonl` 逐行 `JSON.parse`（吞掉坏行）；超过一半行解析失败时记为错误，不影响整轮扫描。
+2. 用户消息：拼接 `content[]` 中所有 `input_text`，**剔除** `<system-reminder …>…</system-reminder>`；剔除后为空的行直接丢弃。
+   - 这一步是关键：IDE 把「工作区根目录、沙箱说明、工具回执」都塞进用户消息，不剔除会让任务标题变成一段工作区路径。
+3. 助手消息：拼接 `output_text`。
+4. 工具调用/结果**不计作消息轮次**，只累加到最近一条 user/assistant 上的 `toolCalls` / `toolError`（与 `claude-jsonl` 一致），避免工具回执把任务切成多段。
+5. `reasoning` 不进入消息轮次（否则标题与活跃时长会被思考内容带偏）；回放时单独作为「思考」节点展示。
+6. `cwd` / `sessionId` 取事件里出现的值；标题优先首条用户消息（`ai-title` 作为兜底写入 `session.title`）。
 
 ## 状态判定
 
-不走 `judgeStatus`，直接用库内 `status` 文本正则：
-
-- `complete|done|finished` → `completed`
-- `run|active|progress` → `running`
-- `wait|pending|input` → `waiting`
-- 其它/缺失 → 默认 `completed`
-
-`statusReason` 固定为 `IDE 会话状态：<原始 status>（正文存于 IDE 内部存储，H5 只读元信息）`。活跃时长：墙钟 ≤ 15 分钟时用墙钟，否则记 0（未知）；墙钟 = `updatedAt - createdAt`。
-
-**人工判断**：看 `value.status` 与会话时间跨度；文件 mtime 落在 2 分钟内**不会**判为进行中（vscdb 不参与 `judgeStatus`），所以别用“库文件刚被写过”推断进行中。正文是否仍在跑只能看 IDE。
+与其它 JSONL 家族一致，走 `judgeStatus`：最后一个分段看文件 mtime（2 分钟内）与心跳，末条是助手正常收尾即 `completed`，工具报错未续跑记中断。旧版 `vscdb` 仍按库内 `status` 文本正则判定。
 
 ## 坑与注意
 
-- 只有元信息：消息数、工具调用数恒为 0，`todos` 为空，`lastMessagePreview` 为空——这是数据形态决定的，不是解析失败。
-- `ItemTable` 里其它键（窗口状态、最近工作区等）不读；只匹配 `session:%` 前缀，键名规则变化会导致 0 个会话。
-- 共享库体积按会话数平摊（`storageBytes` 取平摊值），不是单个会话真实占用。
-- SQLite 为只读打开；若库处于 WAL 模式且 `-wal`/`-shm` 不可读，会打不开并降级为 `unavailable`，不要尝试写或“修复”源库。
-- 规格 §1 记载 CodeBuddy CLI 侧 `~/.codebuddy/projects/` 为 JSONL 会话，但适配器表中**没有**这条路径，代码也不解析 → 若要用 CLI 会话，需自建自定义适配器；两份数据是否同源 **待核实**。
-- 全程只读：不要 `VACUUM`、不要打开写连接、不要移动库文件。
+- **两代混合**：同一台机器可能同时存在新 JSONL 与旧 vscdb，任务列表会同时出现，`sourceFile` 不同但 `agentId` 都是 `codebuddy`。
+- **`subagents/` 子目录**也含 JSONL，会被一并算作会话（属于 CodeBuddy 的子代理运行记录）。
+- 用户消息里除 `system-reminder` 外还可能出现 `image_blob_ref` 块（图片引用），目前不解析，只忽略。
+- 旧库仍只提供元信息：消息数/工具数为 0、`todos` 为空——这是数据形态，不是解析失败。
+- 全程只读：不写源库、不 `VACUUM`、不移动会话文件。
 
 ## 引用方式
 
 ```
-%APPDATA%\CodeBuddy CN\codebuddy-sessions.vscdb   # 会话 id 记作 <库路径>#session=<id>
+~/.codebuddy/projects/<项目slug>/<sessionId>.jsonl            # 新版
+%APPDATA%\CodeBuddy CN\codebuddy-sessions.vscdb               # 旧版（只有元信息）
 ```
 
-给编码 agent 的指令：这是 CodeBuddy 的 SQLite 会话库（`ItemTable`，`key like 'session:%'`，`value` 为 JSON）。请以只读方式打开，逐行解析 `value` 得到 `conversationId/title/cwd/status/createdAt/updatedAt`，按 `createdAt` 排序；该库只有会话元信息，**没有消息正文**，不要臆造对话内容——需要正文时说明“正文在 IDE 内部存储中不可读”，或改读该 Agent 的 CLI JSONL。不要写库。
+给编码 agent 的指令：这是 CodeBuddy 的会话记录。新版是事件流 JSONL（`type` 为 `message`/`reasoning`/`function_call`/`function_call_result`/`ai-title`），用户正文在 `message.content[].input_text`，需剔除其中的 `<system-reminder>` 注入块；助手正文在 `output_text`。旧版是 SQLite（`ItemTable`，`key like 'session:%'`），只有元信息，不要臆造对话正文。只读，不要写。

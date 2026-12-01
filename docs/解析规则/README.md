@@ -8,7 +8,7 @@
 
 | agentId | 显示名 | 存储形态 | 文件 |
 |---|---|---|---|
-| `codebuddy` | CodeBuddy | SQLite（`vscdb`） | [codebuddy.md](./codebuddy.md) |
+| `codebuddy` | CodeBuddy | JSONL（`codebuddy-jsonl`）+ 旧版 SQLite（`vscdb`） | [codebuddy.md](./codebuddy.md) |
 | `trae` | Trae | SQLite（`vscdb`） | [trae.md](./trae.md) |
 | `qoder` | Qoder | JSONL（`qoder`） | [qoder.md](./qoder.md) |
 | `workbuddy` | WorkBuddy | JSONL（`workbuddy`） | [workbuddy.md](./workbuddy.md) |
@@ -59,5 +59,5 @@
 - `codex`：`history.jsonl` 记录结构；`session_meta.payload.cwd` 未被读取。
 - `zcode`：真实行格式未实测（本机未安装，无样本）。
 - `atomcode`：`~/.atomcode/history.json` 未被解析。
-- `codebuddy`：规格记载的 CLI 侧 `~/.codebuddy/projects` JSONL 未收录进适配器表。
+- ~~`codebuddy`：CLI 侧 `~/.codebuddy/projects` JSONL 未收录~~ —— 已于 2026-12 收录（新版主存储），旧 vscdb 保留兼容。
 - `doubao` / `qwen`：Electron LevelDB 会话读取未实现，是否存在可还原的会话正文未验证。

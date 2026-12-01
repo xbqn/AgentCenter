@@ -11,17 +11,31 @@ const LOCAL = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Lo
 /** 统一适配器清单：id / 显示名 / 存储形态 / 三平台默认路径 / 解析家族 */
 export const ADAPTERS = [
   {
-    id: 'codebuddy', name: 'CodeBuddy', kind: 'SQLite',
-    family: 'vscdb',
+    // CodeBuddy 换过一次存储格式：
+    //   新版（2026-11 起）~/.codebuddy/projects/<项目slug>/<sessionId>.jsonl —— 事件流 JSONL
+    //   旧版 %APPDATA%\CodeBuddy CN\codebuddy-sessions.vscdb  —— SQLite（vscdb 家族）
+    // 新版优先；旧文件若还在，仍然会被扫到（listSessions 额外补一段 vscdb 会话）。
+    id: 'codebuddy', name: 'CodeBuddy', kind: 'JSONL',
+    family: 'codebuddy-jsonl',
     base: {
-      win: path.join(APPDATA, 'CodeBuddy CN'),
-      mac: path.join(os.homedir(), 'Library', 'Application Support', 'CodeBuddy CN'),
-      linux: path.join(os.homedir(), '.config', 'CodeBuddy CN')
+      win: path.join(os.homedir(), '.codebuddy'),
+      mac: path.join(os.homedir(), '.codebuddy'),
+      linux: path.join(os.homedir(), '.codebuddy')
     },
     paths: {
-      win: [path.join(APPDATA, 'CodeBuddy CN', 'codebuddy-sessions.vscdb'), path.join(APPDATA, 'CodeBuddy', 'codebuddy-sessions.vscdb')],
-      mac: [path.join(os.homedir(), 'Library', 'Application Support', 'CodeBuddy CN', 'codebuddy-sessions.vscdb')],
-      linux: [path.join(os.homedir(), '.config', 'CodeBuddy CN', 'codebuddy-sessions.vscdb')]
+      win: [
+        path.join(os.homedir(), '.codebuddy', 'projects'),
+        path.join(APPDATA, 'CodeBuddy CN', 'codebuddy-sessions.vscdb'),
+        path.join(APPDATA, 'CodeBuddy', 'codebuddy-sessions.vscdb')
+      ],
+      mac: [
+        path.join(os.homedir(), '.codebuddy', 'projects'),
+        path.join(os.homedir(), 'Library', 'Application Support', 'CodeBuddy CN', 'codebuddy-sessions.vscdb')
+      ],
+      linux: [
+        path.join(os.homedir(), '.codebuddy', 'projects'),
+        path.join(os.homedir(), '.config', 'CodeBuddy CN', 'codebuddy-sessions.vscdb')
+      ]
     },
     // 中间文件目录（只统计，不删除）
     intermediates: [
@@ -283,16 +297,30 @@ export async function listSessions(adapter, root) {
     }
     return out.slice(0, MAX_FILES);
   }
-  if (fam === 'claude-jsonl' || fam === 'qoder') {
-    // ~/.claude/projects/<slug>/*.jsonl、~/.codex/sessions/**.jsonl、~/.qoder-cn/projects/<slug>/*.jsonl
+  if (fam === 'claude-jsonl' || fam === 'qoder' || fam === 'codebuddy-jsonl') {
+    // ~/.claude/projects/<slug>/*.jsonl、~/.codex/sessions/**.jsonl、~/.qoder-cn/projects/<slug>/*.jsonl、
+    // ~/.codebuddy/projects/<slug>/*.jsonl
     const files = walkFiles(root, { maxFiles: MAX_FILES }).filter((f) => f.path.endsWith('.jsonl') || f.path.endsWith('history.jsonl'));
-    return files.map((f) => ({
+    const out = files.map((f) => ({
       sessionId: path.basename(f.path).replace(/\.jsonl$/, ''),
       sourceFile: f.path,
       slug: path.basename(path.dirname(f.path)),
       cwd: slugToPath(path.basename(path.dirname(f.path))),
       mtimeMs: f.mtimeMs, bytes: f.size
     }));
+    // CodeBuddy 新版目录是默认根；适配器里声明的旧版 vscdb 若还在，把历史会话补上，
+    // 换版本不至于丢历史。旧文件用 vscdb 家族解析（parseSession 按扩展名分派）。
+    if (fam === 'codebuddy-jsonl') {
+      const key = process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'mac' : 'linux';
+      for (const p of (adapter.paths[key] || []).map(expandPath)) {
+        if (!/\.vscdb$/i.test(p) || !exists(p) || p === root) continue;
+        try {
+          const older = await listSessions({ ...adapter, family: 'vscdb' }, p);
+          for (const s of older) if (!s.unavailable) out.push(s);
+        } catch { /* 旧库打不开就只保留新版 */ }
+      }
+    }
+    return out.slice(0, MAX_FILES);
   }
   if (fam === 'dsh') {
     // 官方布局（见 deepseek-harness packages/session/session-persistence-jsonl/src/format.ts）：

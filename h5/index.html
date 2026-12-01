@@ -674,7 +674,7 @@ const WIN = (...seg) => seg.join('\\');
    不再写死某台机器的用户名。 */
 const AGPATH = {
   workbuddy:  '~/.workbuddy/projects',
-  codebuddy:  '%APPDATA%/CodeBuddy CN/codebuddy-sessions.vscdb',
+  codebuddy:  '~/.codebuddy/projects',
   atomcode:   '~/.atomcode/sessions',
   opencode:   '~/.local/share/opencode/opencode.db',
   deepseek:   '~/.dsh/sessions',
@@ -687,7 +687,7 @@ const AGPATH = {
   doubao:     '%APPDATA%/Bytedance/Doubao'
 };
 const AGKIND = {
-  workbuddy:'JSONL', codebuddy:'SQLite', atomcode:'JSONL', opencode:'SQLite',
+  workbuddy:'JSONL', codebuddy:'JSONL', atomcode:'JSONL', opencode:'SQLite',
   deepseek:'zstd JSONL', qwen:'Electron 存储', trae:'SQLite',
   zcode:'JSONL', codex:'JSONL', claudecode:'JSONL', qoder:'JSONL', doubao:'Electron 存储'
 };
@@ -3290,7 +3290,7 @@ function ensureOfflineFallback() {
 
   const AG = [
     ['workbuddy', 'WorkBuddy', 'JSONL', 41, 2140, 'blue'],
-    ['codebuddy', 'CodeBuddy', 'SQLite', 63, 860, 'teal'],
+    ['codebuddy', 'CodeBuddy', 'JSONL', 63, 860, 'teal'],
     ['atomcode', 'AtomCode', 'JSONL', 18, 412, 'purple'],
     ['opencode', 'OpenCode', 'SQLite', 9, 640, 'green'],
     ['deepseek', 'DeepSeek Harness', 'zstd JSONL', 12, 318, 'coral'],

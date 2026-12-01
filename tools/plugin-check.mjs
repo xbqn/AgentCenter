@@ -240,7 +240,19 @@ check('start twice keeps one service', again.body.running === true && again.body
 // 8. session index read from the scan output (the composer picker source)
 const list = await call('/api/agentcenter/sessions?limit=20', 'GET');
 check('sessions lists the index', list.body.ok === true && Array.isArray(list.body.items) && list.body.items.length > 0, list.body.items ? list.body.items.length + ' items' : '');
-check('sessions mixes agents by recency', new Set(list.body.items.map((row) => row.agentId)).size > 1, [...new Set(list.body.items.map((row) => row.agentId))].join(','));
+// 默认按 startedAt 混排；只用 20 条时，如果最近正好全在同一个 Agent 里（例如刚聊了一整天 DSH），
+// 前 20 条就只有那一个 Agent —— 那是正确结果，不是没混排。所以用更大的窗口来验证「多 Agent 混排」。
+const wide = await call('/api/agentcenter/sessions?limit=200', 'GET');
+check(
+  'sessions mixes agents by recency',
+  new Set(wide.body.items.map((row) => row.agentId)).size > 1,
+  [...new Set(wide.body.items.map((row) => row.agentId))].join(','),
+);
+check('sessions honours the default recency order', (() => {
+  const ms = list.body.items.map((row) => Date.parse(row.startedAt) || 0);
+  for (let i = 1; i < ms.length; i += 1) if (ms[i] > ms[i - 1]) return false;
+  return true;
+})());
 check('sessions lists every agent as a facet', Array.isArray(list.body.agents) && list.body.agents.length >= 5, list.body.agents ? list.body.agents.length + ' agents' : 'none');
 // 顶上那条可能是刚建的、几乎空的会话；回放断言挑一条真有内容的。
 let dshTask = list.body.items.find((row) => row.agentId === 'deepseek' && Number(row.messages) >= 20) ?? list.body.items[0];

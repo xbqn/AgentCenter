@@ -103,6 +103,43 @@ function timelineJsonl(rows, fam) {
       if (Array.isArray(j.tools)) for (const tl of j.tools) out.push(ev('tool', t, String((tl && (tl.name || tl.tool)) || 'tool') + '\n' + clip((tl && tl.arguments) || '', MAX_RESULT), { tool: tl && tl.name }));
       continue;
     }
+    if (fam === 'codebuddy-jsonl') {
+      // 新版 CodeBuddy：一行一个事件（message / reasoning / function_call / function_call_result / ai-title）
+      if (j.type === 'ai-title') { if (j.aiTitle) title = j.aiTitle; continue; }
+      if (j.type === 'reasoning') {
+        let think = '';
+        for (const x of Array.isArray(j.rawContent) ? j.rawContent : []) {
+          if (x && x.type === 'reasoning_text') think += x.text || '';
+        }
+        if (think.trim()) out.push(ev('think', t, think));
+        continue;
+      }
+      if (j.type === 'function_call') {
+        const args = typeof j.arguments === 'string' ? j.arguments : JSON.stringify(j.arguments || '');
+        out.push(ev('tool', t, String(j.name || 'tool') + '\n' + clip(args, MAX_RESULT), { tool: j.name }));
+        continue;
+      }
+      if (j.type === 'function_call_result') {
+        const o = j.output;
+        const rt = typeof o === 'string' ? o : (o && typeof o.text === 'string' ? o.text : '');
+        if (rt.trim()) out.push(ev('result', t, clip(rt, MAX_RESULT), { tool: j.name }));
+        continue;
+      }
+      if (j.type === 'message') {
+        const role = j.role === 'user' ? 'user' : j.role === 'assistant' ? 'assistant' : '';
+        if (!role) continue;
+        // 用户行是 input_text（混着 IDE 注入的 system-reminder），助手行是 output_text
+        const want = role === 'user' ? 'input_text' : 'output_text';
+        let text = '';
+        for (const c of Array.isArray(j.content) ? j.content : []) {
+          if (c && typeof c === 'object' && c.type === want && typeof c.text === 'string') text += c.text;
+        }
+        if (role === 'user') text = text.replace(/<system-reminder[\s\S]*?<\/system-reminder>/gi, '').trim();
+        if (text.trim()) out.push(ev(role, t, text));
+        continue;
+      }
+      continue;   // session-meta / context-usage / file-history-snapshot 等与对话无关
+    }
     if (j.type === 'message') {
       const role = j.role === 'user' ? 'user' : 'assistant';
       let text = '';
@@ -299,7 +336,8 @@ export async function searchConversation(task, needle, opts = {}) {
   const sourceFile = String(task.sourceFile || task.src || '').split('#')[0];
   const fam = sourceFile ? familyOf(task.agentId, sourceFile) : '';
   // 只对「纯文本会话文件」做字节预筛：SQLite / LevelDB / zstd 的原始字节里搜不到正文
-  const plainText = fam !== 'dsh' && fam !== 'vscdb' && fam !== 'opencode-db' && fam !== 'electron';
+  // CodeBuddy 旧版回放走 SQLite：这些 .vscdb 文件不能按纯文本预筛
+  const plainText = fam !== 'dsh' && fam !== 'vscdb' && fam !== 'opencode-db' && fam !== 'electron' && !/\.vscdb$/i.test(sourceFile);
   if (plainText) {
     const prefilter = await fileMayContain(sourceFile, q, { zstd: false });
     if (!prefilter) return { ok: true, hits: [], total: 0, prefiltered: true };
@@ -363,7 +401,8 @@ export async function readConversation(task, opts = {}) {
       res = timelineDsh(rows);
     } else if (fam === 'opencode-db') {
       res = await timelineOpencode(sourceFile, task.sessionId);
-    } else if (fam === 'vscdb') {
+    } else if (fam === 'vscdb' || (fam === 'codebuddy-jsonl' && /\.vscdb$/i.test(sourceFile))) {
+      // CodeBuddy 旧版把会话存在 vscdb 里：适配器换了家族，回放仍要按文件类型走 SQLite
       res = await timelineVscdb(sourceFile, task.sessionId);
     } else {
       const { rows } = parseJsonl(sourceFile);
